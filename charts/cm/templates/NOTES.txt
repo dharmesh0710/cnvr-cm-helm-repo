@@ -1,0 +1,8 @@
+Release {{ .Release.Name }} (cnvr-cm) deployed to namespace {{ .Release.Namespace }}.
+
+Service:
+  {{ include "cnvr-cm.fullname" . }} (ports {{ .Values.service.ports.wsTls }}, {{ .Values.service.ports.ws }}, {{ .Values.service.ports.health }})
+
+Verify rollout:
+  kubectl rollout status deployment/{{ include "cnvr-cm.fullname" . }} -n {{ .Release.Namespace }}
+  kubectl get pods,pdb,hpa,netpol -n {{ .Release.Namespace }} -l app.kubernetes.io/instance={{ .Release.Name }}

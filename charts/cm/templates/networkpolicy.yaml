@@ -1,0 +1,60 @@
+{{- if .Values.networkPolicy.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "cnvr-cm.fullname" . }}
+  labels:
+    {{- include "cnvr-cm.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "cnvr-cm.selectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+    {{- if .Values.networkPolicy.egress.enabled }}
+    - Egress
+    {{- end }}
+  ingress:
+    - from:
+        {{- range .Values.networkPolicy.allowedClientApps }}
+        - podSelector:
+            matchLabels:
+              k8s-app: {{ . | quote }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.service.ports.wsTls }}
+        - protocol: TCP
+          port: {{ .Values.service.ports.ws }}
+  {{- if .Values.networkPolicy.egress.enabled }}
+  egress:
+    # Allow DNS resolution to CoreDNS in kube-system
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # Allow MySQL access
+    - to:
+        - ipBlock:
+            cidr: {{ .Values.networkPolicy.egress.mysqlCidr }}
+      ports:
+        - protocol: TCP
+          port: 3306
+    # Allow Redis access
+    - to:
+        - ipBlock:
+            cidr: {{ .Values.networkPolicy.egress.redisCidr }}
+      ports:
+        - protocol: TCP
+          port: 6379
+    # Allow outbound HTTPS (e.g., object storage endpoint)
+    - ports:
+        - protocol: TCP
+          port: 443
+  {{- end }}
+{{- end }}

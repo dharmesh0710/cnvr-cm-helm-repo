@@ -1,0 +1,18 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "cnvr-cm.fullname" . }}-config
+  labels:
+    {{- include "cnvr-cm.labels" . | nindent 4 }}
+data:
+  GROUP: {{ .Values.config.group | quote }}
+  LOG_LEVEL: {{ .Values.config.logLevel | quote }}
+  MYSQL_HOST: {{ .Values.config.mysqlHost | quote }}
+  MYSQL_PORT: {{ .Values.config.mysqlPort | quote }}
+  MYSQL_DATABASE: {{ .Values.config.mysqlDatabase | quote }}
+  REDIS_HOST: {{ .Values.config.redisHost | quote }}
+  REDIS_PORT: {{ .Values.config.redisPort | quote }}
+  STORAGE_ENDPOINT: {{ .Values.config.storageEndpoint | quote }}
+  WS_TLS_PORT: {{ .Values.service.ports.wsTls | quote }}
+  WS_PORT: {{ .Values.service.ports.ws | quote }}
+  HEALTH_PORT: {{ .Values.service.ports.health | quote }}

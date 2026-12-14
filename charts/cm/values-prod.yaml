@@ -1,0 +1,35 @@
+environment: cnco
+
+replicaCount: 4
+
+image:
+  repository: registry.example.com/cnvr/app
+  tag: "2.2.8.20260401"
+
+config:
+  logLevel: "INFO"
+  mysqlHost: "mysql-prod.example.internal"
+  redisHost: "redis-prod.example.internal"
+  storageEndpoint: "https://s3-prod.example.internal"
+
+secrets:
+  existingSecretName: "cnco-secret-config"
+
+resources:
+  requests:
+    cpu: 850m
+    memory: 1850Mi
+  limits:
+    cpu: 1500m
+    memory: 2560Mi
+
+autoscaling:
+  enabled: true
+  minReplicas: 4
+  maxReplicas: 10
+  targetCPUUtilizationPercentage: 70
+  targetMemoryUtilizationPercentage: 75
+
+podDisruptionBudget:
+  enabled: true
+  maxUnavailable: 1

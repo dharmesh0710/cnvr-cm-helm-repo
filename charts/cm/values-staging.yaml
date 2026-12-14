@@ -1,0 +1,35 @@
+environment: staging
+
+replicaCount: 2
+
+image:
+  repository: registry.example.com/cnvr/app
+  tag: "2.2.8.20260401"
+
+config:
+  logLevel: "DEBUG"
+  mysqlHost: "mysql-staging.example.internal"
+  redisHost: "redis-staging.example.internal"
+  storageEndpoint: "https://s3-staging.example.internal"
+
+secrets:
+  existingSecretName: "staging-secret-config"
+
+resources:
+  requests:
+    cpu: 500m
+    memory: 1024Mi
+  limits:
+    cpu: 1000m
+    memory: 1536Mi
+
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 4
+  targetCPUUtilizationPercentage: 70
+  targetMemoryUtilizationPercentage: 75
+
+podDisruptionBudget:
+  enabled: true
+  maxUnavailable: 1

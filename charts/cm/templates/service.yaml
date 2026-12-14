@@ -1,0 +1,23 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "cnvr-cm.fullname" . }}
+  labels:
+    {{- include "cnvr-cm.labels" . | nindent 4 }}
+spec:
+  type: {{ .Values.service.type }}
+  selector:
+    {{- include "cnvr-cm.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: ws-tls
+      port: {{ .Values.service.ports.wsTls }}
+      targetPort: ws-tls
+      protocol: TCP
+    - name: ws
+      port: {{ .Values.service.ports.ws }}
+      targetPort: ws
+      protocol: TCP
+    - name: health
+      port: {{ .Values.service.ports.health }}
+      targetPort: health
+      protocol: TCP

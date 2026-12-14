@@ -1,0 +1,6 @@
+apiVersion: v2
+name: cnvr-cm
+description: Helm chart for the CNCO camera-manager (cm) service on k3s
+type: application
+version: 0.1.0
+appVersion: "2.2.8"

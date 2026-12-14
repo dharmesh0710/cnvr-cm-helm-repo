@@ -1,0 +1,143 @@
+# Base values for the cnvr-cm (camera-manager) service.
+# Environment-specific overrides live in values-staging.yaml and values-prod.yaml.
+# Never commit literal secrets to this file or any override file.
+
+environment: dev
+appLabel: cm
+
+replicaCount: 3
+
+image:
+  repository: registry.example.com/cnvr/app
+  tag: "2.2.8.20260401"
+  pullPolicy: IfNotPresent
+
+# Pre-created Kubernetes Secret synced by External Secrets Operator (ESO) from AWS Secrets Manager.
+imagePullSecrets:
+  - name: gitlab-registry-secret
+
+serviceAccount:
+  create: true
+  name: ""
+  automount: false
+
+# Non-secret runtime configuration rendered into a ConfigMap.
+# Placeholder hostnames are overridden per environment.
+config:
+  group: "cm"
+  logLevel: "INFO"
+  mysqlHost: "mysql.example.internal"
+  mysqlPort: "3306"
+  mysqlDatabase: "vms"
+  redisHost: "redis.example.internal"
+  redisPort: "6379"
+  storageEndpoint: "https://s3.example.internal"
+
+# Existing Kubernetes Secret managed outside Git (via External Secrets Operator).
+# Mounted read-only at /etc/secrets to match existing CNCO application expectations.
+secrets:
+  existingSecretName: "dev-secret-config"
+  mountPath: "/etc/secrets"
+  # 256 decimal = 0400 octal (owner read-only)
+  defaultMode: 256
+  # Optional: restrict mounted keys so cm only sees the credentials it needs.
+  items: []
+  #  - key: db_password
+  #    path: db_password
+  #  - key: redis_password
+  #    path: redis_password
+
+service:
+  type: ClusterIP
+  ports:
+    wsTls: 8883
+    ws: 8888
+    health: 8894
+
+strategy:
+  type: RollingUpdate
+  rollingUpdate:
+    maxUnavailable: 1
+    maxSurge: 1
+
+terminationGracePeriodSeconds: 60
+
+# Pod-level security context (non-root + RuntimeDefault seccomp).
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  seccompProfile:
+    type: RuntimeDefault
+
+# Container-level security context.
+# Writable emptyDir mounts are attached at /tmp and /var/run so the root filesystem stays read-only.
+securityContext:
+  allowPrivilegeEscalation: false
+  privileged: false
+  readOnlyRootFilesystem: true
+  runAsNonRoot: true
+  runAsUser: 10001
+  capabilities:
+    drop:
+      - ALL
+
+# Baseline resource requests match Appendix B for cm (850m CPU / 1850Mi RAM).
+resources:
+  requests:
+    cpu: 850m
+    memory: 1850Mi
+  limits:
+    cpu: 1500m
+    memory: 2560Mi
+
+probes:
+  path: /health
+  startup:
+    initialDelaySeconds: 5
+    periodSeconds: 5
+    timeoutSeconds: 3
+    failureThreshold: 24
+  readiness:
+    initialDelaySeconds: 10
+    periodSeconds: 10
+    timeoutSeconds: 3
+    failureThreshold: 3
+  liveness:
+    initialDelaySeconds: 30
+    periodSeconds: 15
+    timeoutSeconds: 3
+    failureThreshold: 3
+
+autoscaling:
+  enabled: true
+  minReplicas: 3
+  maxReplicas: 8
+  targetCPUUtilizationPercentage: 70
+  targetMemoryUtilizationPercentage: 75
+
+podDisruptionBudget:
+  enabled: true
+  maxUnavailable: 1
+
+# Allows ingress traffic to cm ONLY from web and media pods.
+# In production, if Traefik or Prometheus needs access from another namespace,
+# add an explicit namespaceSelector rule rather than opening ingress broadly.
+networkPolicy:
+  enabled: true
+  allowedClientApps:
+    - web
+    - media
+  egress:
+    enabled: true
+    # Restrict CIDRs to actual private VPC/subnet ranges once confirmed.
+    mysqlCidr: "10.0.0.0/8"
+    redisCidr: "10.0.0.0/8"
+
+nodeSelector: {}
+tolerations: []
+
+# Prefer spreading cm pods across different worker nodes to avoid single-node outages.
+podAntiAffinity:
+  enabled: true

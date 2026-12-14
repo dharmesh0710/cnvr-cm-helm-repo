@@ -1,0 +1,178 @@
+# GitLab CI/CD pipeline for the cnvr-cm Helm chart repository (Part C2).
+#
+# Protected/masked CI variables expected in GitLab Project Settings -> CI/CD -> Variables:
+#   KUBECONFIG_STAGING   - File variable: kubeconfig for staging k3s cluster (RBAC scoped to cnvr-staging)
+#   KUBECONFIG_PROD      - File variable: kubeconfig for CNCO production k3s cluster (protected env)
+#   REGISTRY_READ_USER   - Read-only deploy token username for the private container registry
+#   REGISTRY_READ_TOKEN  - Read-only deploy token password for the private container registry
+#   ROLLBACK_REVISION    - Optional manual override to roll back to a specific Helm revision
+
+stages:
+  - validate
+  - security
+  - deploy-staging
+  - deploy-prod
+  - rollback
+
+variables:
+  CHART_DIR: "charts/cm"
+  RELEASE_NAME: "cm"
+  STAGING_NAMESPACE: "cnvr-staging"
+  PROD_NAMESPACE: "cnvr"
+  RELEASE_BRANCH: "release"
+  HELM_IMAGE: "alpine/helm:3.16.4"
+  KUBECONFORM_IMAGE: "ghcr.io/yannh/kubeconform:v0.6.7-alpine"
+  KUBELINTER_IMAGE: "ghcr.io/stackrox/kube-linter:v0.7.1"
+  TRIVY_IMAGE: "aquasec/trivy:0.58.1"
+  K8S_VERSION: "1.31.0"
+
+workflow:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH == $RELEASE_BRANCH'
+
+# ------------------------------------------------------------------------------
+# Stage 1: Validate (runs on every merge request and on release branch merges)
+# ------------------------------------------------------------------------------
+
+helm-lint:
+  stage: validate
+  image:
+    name: ${HELM_IMAGE}
+    entrypoint: [""]
+  script:
+    - helm lint "${CHART_DIR}" --strict
+    - helm lint "${CHART_DIR}" -f "${CHART_DIR}/values-staging.yaml" --strict
+    - helm lint "${CHART_DIR}" -f "${CHART_DIR}/values-prod.yaml" --strict
+
+helm-template:
+  stage: validate
+  image:
+    name: ${HELM_IMAGE}
+    entrypoint: [""]
+  script:
+    - mkdir -p rendered
+    - helm template "${RELEASE_NAME}" "${CHART_DIR}" -n "${STAGING_NAMESPACE}" -f "${CHART_DIR}/values-staging.yaml" > rendered/staging.yaml
+    - helm template "${RELEASE_NAME}" "${CHART_DIR}" -n "${PROD_NAMESPACE}" -f "${CHART_DIR}/values-prod.yaml" > rendered/prod.yaml
+  artifacts:
+    expire_in: 1 day
+    paths:
+      - rendered/
+
+kubeconform-check:
+  stage: validate
+  needs: ["helm-template"]
+  image:
+    name: ${KUBECONFORM_IMAGE}
+    entrypoint: [""]
+  script:
+    - /kubeconform -strict -summary -kubernetes-version "${K8S_VERSION}" rendered/staging.yaml
+    - /kubeconform -strict -summary -kubernetes-version "${K8S_VERSION}" rendered/prod.yaml
+
+kube-linter-policy:
+  stage: validate
+  needs: ["helm-template"]
+  image:
+    name: ${KUBELINTER_IMAGE}
+    entrypoint: [""]
+  script:
+    - /kube-linter lint --config .kube-linter.yaml rendered/staging.yaml
+    - /kube-linter lint --config .kube-linter.yaml rendered/prod.yaml
+
+# ------------------------------------------------------------------------------
+# Stage 2: Security (Trivy scan of referenced image; fails on HIGH or CRITICAL)
+# ------------------------------------------------------------------------------
+
+trivy-image-scan:
+  stage: security
+  needs: ["helm-template"]
+  image:
+    name: ${TRIVY_IMAGE}
+    entrypoint: [""]
+  script:
+    - |
+      IMAGE_REF=$(awk '/^[[:space:]]*image:/ { gsub(/"/, "", $2); print $2; exit }' rendered/prod.yaml)
+      echo "Scanning referenced image: ${IMAGE_REF}"
+      test -n "${IMAGE_REF}"
+      export TRIVY_USERNAME="${REGISTRY_READ_USER:-$CI_REGISTRY_USER}"
+      export TRIVY_PASSWORD="${REGISTRY_READ_TOKEN:-$CI_REGISTRY_PASSWORD}"
+      trivy image --exit-code 1 --severity HIGH,CRITICAL --no-progress "${IMAGE_REF}"
+
+# ------------------------------------------------------------------------------
+# Stage 3: Staging Deploy (automatic on merge to release branch)
+# ------------------------------------------------------------------------------
+
+deploy-staging:
+  stage: deploy-staging
+  needs:
+    - helm-lint
+    - kubeconform-check
+    - kube-linter-policy
+    - trivy-image-scan
+  image:
+    name: ${HELM_IMAGE}
+    entrypoint: [""]
+  environment:
+    name: staging
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $RELEASE_BRANCH'
+      when: on_success
+  script:
+    - |
+      export KUBECONFIG="${KUBECONFIG_STAGING}"
+      helm upgrade --install "${RELEASE_NAME}" "${CHART_DIR}"         --namespace "${STAGING_NAMESPACE}"         --create-namespace         -f "${CHART_DIR}/values-staging.yaml"         --atomic         --timeout 5m         --history-max 10
+      helm status "${RELEASE_NAME}" -n "${STAGING_NAMESPACE}"
+
+# ------------------------------------------------------------------------------
+# Stage 4: Production Deploy (manual approval required after staging succeeds)
+# ------------------------------------------------------------------------------
+
+deploy-production:
+  stage: deploy-prod
+  needs: ["deploy-staging"]
+  image:
+    name: ${HELM_IMAGE}
+    entrypoint: [""]
+  environment:
+    name: production
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $RELEASE_BRANCH'
+      when: manual
+      allow_failure: false
+  script:
+    - |
+      export KUBECONFIG="${KUBECONFIG_PROD}"
+      helm upgrade --install "${RELEASE_NAME}" "${CHART_DIR}"         --namespace "${PROD_NAMESPACE}"         -f "${CHART_DIR}/values-prod.yaml"         --atomic         --timeout 5m         --history-max 10
+      helm status "${RELEASE_NAME}" -n "${PROD_NAMESPACE}"
+
+# ------------------------------------------------------------------------------
+# Stage 5: Rollback (manual job to re-deploy the last good Helm release)
+# ------------------------------------------------------------------------------
+
+rollback-production:
+  stage: rollback
+  image:
+    name: ${HELM_IMAGE}
+    entrypoint: [""]
+  environment:
+    name: production
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $RELEASE_BRANCH'
+      when: manual
+  script:
+    - |
+      export KUBECONFIG="${KUBECONFIG_PROD}"
+      if [ -n "${ROLLBACK_REVISION:-}" ]; then
+        TARGET_REV="${ROLLBACK_REVISION}"
+      else
+        # Pick the most recent superseded revision (last good release before current)
+        TARGET_REV=$(helm history "${RELEASE_NAME}" -n "${PROD_NAMESPACE}" --max 10           | awk '$1 ~ /^[0-9]+$/ && tolower($0) ~ /[[:space:]]superseded[[:space:]]/ { rev = $1 } END { print rev }')
+      fi
+      if [ -z "${TARGET_REV}" ]; then
+        echo "ERROR: Could not find a previous good Helm revision to roll back to."
+        helm history "${RELEASE_NAME}" -n "${PROD_NAMESPACE}"
+        exit 1
+      fi
+      echo "Rolling back ${RELEASE_NAME} in ${PROD_NAMESPACE} to revision ${TARGET_REV}..."
+      helm rollback "${RELEASE_NAME}" "${TARGET_REV}" -n "${PROD_NAMESPACE}" --wait --timeout 5m
+      helm status "${RELEASE_NAME}" -n "${PROD_NAMESPACE}"
